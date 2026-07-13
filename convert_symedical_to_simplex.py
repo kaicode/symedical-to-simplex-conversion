@@ -22,6 +22,8 @@ Two workbooks are produced in --output-dir:
   1. <output-name>.xlsx           - the Simplex import sheet.
   2. <output-name>_Report.xlsx    - a decisions report with tabs:
        Summary, Multi-Parent Resolutions, No Parent Found, Inactive Concepts.
+       Concepts with no parent are excluded from the import sheet and listed on
+       the No Parent Found tab.
 
 Usage:
     python convert_symedical_to_simplex.py \
@@ -180,10 +182,19 @@ def build_concepts(namespace, relationship_path, terms_path, alias_path):
     parent_of = load_parents(relationship_path, israel_terms.keys())
 
     concepts = []
+    no_parent = []
     multi_parent_log = []
     for code, (pref, active) in israel_terms.items():
         candidates = parent_of.get(code, [])
         chosen = candidates[0] if candidates else None
+        if not chosen:
+            no_parent.append({
+                "code": code,
+                "active": active,
+                "preferred": pref,
+            })
+            continue
+
         if len(candidates) > 1:
             multi_parent_log.append({
                 "concept_code": code,
@@ -198,11 +209,10 @@ def build_concepts(namespace, relationship_path, terms_path, alias_path):
             "active": active,
             "preferred": pref,
             "synonyms": synonyms,
-            "parent_id": chosen or "",
-            "parent_term": all_terms.get(chosen, "") if chosen else "",
+            "parent_id": chosen,
+            "parent_term": all_terms.get(chosen, ""),
         })
 
-    no_parent = [c for c in concepts if not c["parent_id"]]
     inactive = [c for c in concepts if not c["active"]]
 
     return concepts, multi_parent_log, no_parent, inactive
@@ -264,13 +274,14 @@ def write_report(concepts, multi_parent_log, no_parent, inactive, namespace, out
     rows = [
         ["Conversion report: Israel Symedical -> Simplex import format", ""],
         ["Namespace filter applied", f'Concept code contains "{namespace}"'],
-        ["Total concepts extracted", len(concepts)],
+        ["Total concepts matching namespace filter", len(concepts) + len(no_parent)],
+        ["Concepts included in import", len(concepts)],
         ["Active concepts", sum(1 for c in concepts if c["active"])],
         ["Inactive/retired concepts (included, Active=false)", len(inactive)],
-        ["Concepts with a single or no candidate parent", len(concepts) - len(multi_parent_log)],
+        ["Concepts with a single parent", len(concepts) - len(multi_parent_log)],
         ["Concepts with multiple candidate parents", len(multi_parent_log)],
         ["  - resolution method", "First parent in source file order (no terminology-server check)"],
-        ["Concepts with no parent found at all (included, blank parent)", len(no_parent)],
+        ["Concepts with no parent found (skipped, excluded from import)", len(no_parent)],
         ["Preferred term source", "Terms.txt (TermOriginal), trimmed of whitespace"],
         ["Synonym source", "Alias.txt rows where AliasPurpose = 'Alternate' only"],
         ["Synonym rules", "Fully Specified Name and Description rows excluded; duplicates of the preferred term or of each other dropped"],
@@ -304,10 +315,10 @@ def write_report(concepts, multi_parent_log, no_parent, inactive, namespace, out
     # --- No Parent Found ---
     ws3 = wb.create_sheet("No Parent Found")
     _style_header(ws3, ["Concept Code", "Concept Term", "Active", "Note"], [16, 45, 10, 55])
-    for n in no_parent:
+    for n in sorted(no_parent, key=lambda x: x["code"]):
         ws3.append([n["code"], n["preferred"], "true" if n["active"] else "false",
                     "No 'Has Child' relationship pointing to this concept in source data; "
-                    "imported as top-level (blank parent)"])
+                    "excluded from import sheet"])
     _style_body(ws3)
 
     # --- Inactive Concepts ---
@@ -344,10 +355,9 @@ def main():
     concepts, multi_parent_log, no_parent, inactive = build_concepts(
         args.namespace, rel_path, terms_path, alias_path
     )
-    print(f"Extracted {len(concepts)} concepts "
-          f"({sum(1 for c in concepts if c['active'])} active, {len(inactive)} inactive)")
-    print(f"Multi-parent concepts resolved (first parent in file order): {len(multi_parent_log)}")
-    print(f"Concepts with no parent found: {len(no_parent)}")
+    print(f"Matched {len(concepts) + len(no_parent)} concepts in namespace; "
+          f"included {len(concepts)} ({sum(1 for c in concepts if c['active'])} active, "
+          f"{len(inactive)} inactive), skipped {len(no_parent)} with no parent")
 
     import_path = os.path.join(args.output_dir, f"{args.output_name}.xlsx")
     report_path = os.path.join(args.output_dir, f"{args.output_name}_Report.xlsx")

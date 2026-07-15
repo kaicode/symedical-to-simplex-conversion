@@ -18,12 +18,20 @@ Only concepts whose SNOMED CT code contains a given namespace string
     of the concept (this deliberately overrides the Simplex template's own
     instruction to leave that column blank for auto-generated IDs).
 
-Two workbooks are produced in --output-dir:
+Two workbooks and two translation-term CSVs are produced in --output-dir:
   1. <output-name>.xlsx           - the Simplex import sheet.
   2. <output-name>_Report.xlsx    - a decisions report with tabs:
        Summary, Multi-Parent Resolutions, No Parent Found, Inactive Concepts.
        Concepts with no parent are excluded from the import sheet and listed on
        the No Parent Found tab.
+  3. <output-name>_terms_en.csv   - English translation terms (context,target).
+  4. <output-name>_terms_he.csv   - Hebrew translation terms (context,target).
+
+Translation terms are extracted from Alias.txt rows where SourceCode contains
+the namespace and AliasPurpose is "Alternate". Each CSV has columns context,target
+where context is TermSourceCode (concept id) and target is TermOriginal (trimmed).
+The Language column is ignored; Hebrew terms are detected by Hebrew Unicode
+characters in the term text. All other terms go to the English CSV.
 
 Usage:
     python convert_symedical_to_simplex.py \
@@ -40,8 +48,10 @@ relationships). Manifest-*.txt files are ignored.
 """
 
 import argparse
+import csv
 import glob
 import os
+import re
 import sys
 from collections import defaultdict
 
@@ -59,6 +69,13 @@ except ImportError:
 # timestamp marker) is intentionally NOT reproduced here since it is
 # specific to a given Simplex branch/session.
 # ---------------------------------------------------------------------------
+_HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
+
+
+def is_hebrew(term):
+    return bool(_HEBREW_RE.search(term))
+
+
 HEADERS = [
     "Parent Concept Identifier\nOnly one can be given per concept.",
     "Parent Concept Term\nThis is just for reference.",
@@ -131,6 +148,28 @@ def load_terms(terms_path, namespace):
             if namespace in code:
                 israel_terms[code] = (term, active_flag == "1")
     return all_terms, israel_terms
+
+
+def load_translation_terms(alias_path, namespace):
+    """Yield (concept_id, term) for Alternate Alias rows with namespace in SourceCode."""
+    with open(alias_path, encoding="utf-8", errors="replace") as f:
+        header = f.readline().rstrip("\n").split("|")
+        try:
+            purpose_idx = header.index("AliasPurpose")
+            tsc_idx = header.index("TermSourceCode")
+            sc_idx = header.index("SourceCode")
+            term_idx = header.index("TermOriginal")
+        except ValueError as exc:
+            sys.exit(f"Alias file is missing a required column ({exc}): {alias_path}")
+        for line in f:
+            parts = line.rstrip("\n").split("|")
+            if len(parts) <= max(purpose_idx, tsc_idx, sc_idx, term_idx):
+                continue
+            if parts[purpose_idx] != "Alternate":
+                continue
+            source_code = parts[sc_idx]
+            if namespace in source_code:
+                yield parts[tsc_idx], parts[term_idx].strip()
 
 
 def load_synonyms(alias_path, israel_codes):
@@ -219,8 +258,30 @@ def build_concepts(namespace, relationship_path, terms_path, alias_path):
 
 
 # ---------------------------------------------------------------------------
-# Workbook writers
+# Output writers
 # ---------------------------------------------------------------------------
+
+def write_terms_csvs(terms, output_dir, output_name):
+    """Write English and Hebrew translation-term CSVs; return (en_count, he_count)."""
+    en_path = os.path.join(output_dir, f"{output_name}_terms_en.csv")
+    he_path = os.path.join(output_dir, f"{output_name}_terms_he.csv")
+    en_count = 0
+    he_count = 0
+    with open(en_path, "w", encoding="utf-8", newline="") as en_f, \
+         open(he_path, "w", encoding="utf-8", newline="") as he_f:
+        en_writer = csv.writer(en_f)
+        he_writer = csv.writer(he_f)
+        en_writer.writerow(["context", "target"])
+        he_writer.writerow(["context", "target"])
+        for context, target in terms:
+            if is_hebrew(target):
+                he_writer.writerow([context, target])
+                he_count += 1
+            else:
+                en_writer.writerow([context, target])
+                en_count += 1
+    return en_count, he_count, en_path, he_path
+
 
 def write_import_sheet(concepts, output_path):
     wb = openpyxl.Workbook()
@@ -265,7 +326,8 @@ def _style_body(ws):
             cell.alignment = Alignment(wrap_text=True, vertical="top")
 
 
-def write_report(concepts, multi_parent_log, no_parent, inactive, namespace, output_path):
+def write_report(concepts, multi_parent_log, no_parent, inactive, namespace, output_path,
+                 translation_term_counts=None):
     wb = openpyxl.Workbook()
 
     # --- Summary ---
@@ -287,6 +349,15 @@ def write_report(concepts, multi_parent_log, no_parent, inactive, namespace, out
         ["Synonym rules", "Fully Specified Name and Description rows excluded; duplicates of the preferred term or of each other dropped"],
         ["Concept Identifier column", "Populated with the original Israel SNOMED CT code (overrides template's default blank/auto-generated instruction)"],
     ]
+    if translation_term_counts is not None:
+        en_count, he_count = translation_term_counts
+        rows.extend([
+            ["Translation terms extracted (English CSV)", en_count],
+            ["Translation terms extracted (Hebrew CSV)", he_count],
+            ["Translation term context column", "TermSourceCode (concept id)"],
+            ["Translation term filter", f'SourceCode contains "{namespace}", AliasPurpose = "Alternate"'],
+            ["Translation term language split", "Hebrew Unicode characters in term text; all others -> English CSV"],
+        ])
     for r in rows:
         ws.append(r)
     ws.column_dimensions["A"].width = 62
@@ -362,11 +433,21 @@ def main():
     import_path = os.path.join(args.output_dir, f"{args.output_name}.xlsx")
     report_path = os.path.join(args.output_dir, f"{args.output_name}_Report.xlsx")
 
+    translation_terms = list(load_translation_terms(alias_path, args.namespace))
+    en_count, he_count, en_path, he_path = write_terms_csvs(
+        translation_terms, args.output_dir, args.output_name
+    )
+
     write_import_sheet(concepts, import_path)
-    write_report(concepts, multi_parent_log, no_parent, inactive, args.namespace, report_path)
+    write_report(
+        concepts, multi_parent_log, no_parent, inactive, args.namespace, report_path,
+        translation_term_counts=(en_count, he_count),
+    )
 
     print(f"Wrote: {import_path}")
     print(f"Wrote: {report_path}")
+    print(f"Wrote: {en_path} ({en_count} English translation terms)")
+    print(f"Wrote: {he_path} ({he_count} Hebrew translation terms)")
 
 
 if __name__ == "__main__":

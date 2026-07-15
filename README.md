@@ -8,12 +8,19 @@ the Simplex concept-import spreadsheet format. Simplex can be used to create a s
 `convert_symedical_to_simplex.py` reads the three Symedical export files
 (the main relationship file, `*_Terms.txt`, and `*_Alias.txt`), filters concepts
 by a namespace substring in their SNOMED CT code (default `1000316`, the Israel
-namespace), and produces two spreadsheets:
+namespace), and produces two spreadsheets and two translation-term CSVs:
 
 1. **`<output-name>.xlsx`** — the Simplex import sheet: parent, concept code,
    active flag, preferred term, and synonyms, one concept per block of rows.
 2. **`<output-name>_Report.xlsx`** — a decisions report with tabs for Summary,
    Multi-Parent Resolutions, No Parent Found, and Inactive Concepts.
+3. **`<output-name>_terms_en.csv`** — English translation terms (`context,target`, concept id + term).
+4. **`<output-name>_terms_he.csv`** — Hebrew translation terms (`context,target`, concept id + term).
+
+Translation terms are taken from `*_Alias.txt` where `SourceCode` contains the
+namespace and `AliasPurpose` is `Alternate`. The `context` column is the concept
+id (`TermSourceCode`). Hebrew terms are detected by Hebrew characters in the term
+text; the `Language` column is ignored.
 
 Full details of the extraction rules (preferred term source, synonym rules,
 parent resolution) are documented in the docstring at the top of the script.
@@ -62,7 +69,7 @@ python convert_symedical_to_simplex.py \
 | Flag | Default | Purpose                                                     |
 |---|---|-------------------------------------------------------------|
 | `--namespace` | `1000316` | Namespace of the concept codes to be extracted |
-| `--output-name` | `Israel_Simplex_Import` | Base filename (no extension) for both output workbooks      |
+| `--output-name` | `Israel_Simplex_Import` | Base filename (no extension) for all output files |
 
 Run `python convert_symedical_to_simplex.py --help` for the full list.
 
@@ -76,8 +83,9 @@ python convert_symedical_to_simplex.py \
 ```
 
 This reads the Symedical export files from the current folder and writes
-`Israel_Simplex_Import.xlsx` and `Israel_Simplex_Import_Report.xlsx` back
-into it.
+`Israel_Simplex_Import.xlsx`, `Israel_Simplex_Import_Report.xlsx`,
+`Israel_Simplex_Import_terms_en.csv`, and `Israel_Simplex_Import_terms_he.csv`
+back into it.
 
 ## Deactivating the environment
 
